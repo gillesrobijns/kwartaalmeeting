@@ -16,7 +16,7 @@ const addDays = (ds, n) => { const d = new Date(`${ds}T12:00:00Z`); d.setUTCDate
 const longDate = (ds) => new Date(`${ds}T12:00:00Z`).toLocaleDateString('nl-BE', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
 const names = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} en ${a[a.length - 1]}`);
 
-export function startAutopost({ dataDir, log, getSock, groups, adminJid, trader, compose, remember, pdf, asClaude }) {
+export function startAutopost({ dataDir, log, getSock, groups, adminJid, trader, compose, remember, pdf, asClaude, connected = () => true }) {
   const FILE = join(dataDir, 'autopost.json');
   const state = existsSync(FILE) ? JSON.parse(readFileSync(FILE, 'utf8')) : { day: '', used: false, done: {} };
   const save = () => writeFileSync(FILE, JSON.stringify(state));
@@ -183,9 +183,12 @@ export function startAutopost({ dataDir, log, getSock, groups, adminJid, trader,
     }
   }
 
-  let busy = false;
+  // 22 Dec 2026: while the bot was unlinked, every tick composed a message (paid API call) and then failed to send it,
+  // 270 times a day. So: do nothing while not connected, and after a failure wait half an hour before trying again.
+  const RETRY_MS = 30 * 60 * 1000;
+  let busy = false, retryAt = 0;
   async function tick() {
-    if (busy || !getSock() || !groups().length) return;
+    if (busy || !connected() || Date.now() < retryAt || !getSock() || !groups().length) return;
     busy = true;
     try {
       const today = bxDate(), m = bxMinutes();
@@ -198,7 +201,7 @@ export function startAutopost({ dataDir, log, getSock, groups, adminJid, trader,
         if (what) { state.used = true; status.last = `${today} ${what}`; log(`autopost: ${what}`); break; }
       }
       save();
-    } catch (e) { log('autopost:', e.message); } finally { busy = false; }
+    } catch (e) { retryAt = Date.now() + RETRY_MS; log('autopost:', e.message); } finally { busy = false; }
   }
 
   setTimeout(tick, 45 * 1000);
