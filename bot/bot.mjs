@@ -13,6 +13,7 @@ import { readFileSync, writeFileSync, existsSync, mkdirSync, rmSync, renameSync 
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
 import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
 import QRCode from 'qrcode';
 import { fetchClubSummary, fetchDashboardData } from './clubdata.mjs';
 import { checkForUpdate } from './updater.mjs';
@@ -1259,7 +1260,7 @@ if (pw) {
   };
   pw.startPriceWatch({
     dir: HERE, dataDir: DATA_DIR, log,
-    holders: () => club.holders || {},
+    holders: () => club.holders || {}, connected: () => STATUS.connected,
     announce: async (hits, dirn) => toGroups(asClaude(await composeBreaking(hits, dirn === 'up'))),
     announceDigest: pw.buildDigest ? async (d) => toGroups(asClaude(await composeDigest(d))) : undefined,
   });
@@ -1308,6 +1309,7 @@ if (autopostMod) {
   autopost = autopostMod.startAutopost({
     dataDir: DATA_DIR, log, getSock: () => sock, groups: () => [...introducedSet], adminJid, trader,
     compose: composeShort, remember: (jid, who, text) => remember(jid, who, text), pdf: pdfLib, asClaude,
+    connected: () => STATUS.connected,
   });
   log('autopost started');
 }
@@ -1369,8 +1371,38 @@ createServer(async (req, res) => {
     extra += `<h2>Automatische berichten</h2><p>Laatste: ${esc(as.last || '-')}. Feed gelezen: ${esc(as.feedAt || '-')}${as.feedError ? ` <span style="color:#b45309">(${esc(as.feedError)})</span>` : ''}.</p>`;
   }
   if (pipeline) extra += `<h2>Pipeline</h2><p>Klaar. Laatste opdracht: ${esc(pipeline.status.lastCall || '-')} ${esc(pipeline.status.lastOp || '')}.</p>`;
-  res.end(`<!doctype html><meta name=viewport content="width=device-width"><title>Kwartaal-bot</title><body style="font-family:system-ui;padding:24px">${body}${extra}${STATUS.lastError && !STATUS.connected ? `<p style="color:#b45309">${STATUS.lastError}</p>` : ''}<p style="color:#888">Opgestart: ${STATUS.started}</p></body>`);
+  res.end(`<!doctype html><meta name=viewport content="width=device-width"><title>Kwartaal-bot</title><body style="font-family:system-ui;padding:24px">${body}${extra}${STATUS.lastError && !STATUS.connected ? `<p style="color:#b45309">${STATUS.lastError}</p>` : ''}${STATUS.alert ? `<p style="color:#b45309">${esc(STATUS.alert)}</p>` : ''}<p style="color:#888">Opgestart: ${STATUS.started}</p></body>`);
 }).listen(8080).on('error', (e) => log('status page:', e.message));
+
+// ---------- link watch (22 Dec 2026): mail Gilles when the bot loses its WhatsApp link ----------
+// One mail per outage, through the web app "Kwartaal invoer" (action "alert", always to its owner). The outage is kept on
+// disk because losing the link restarts the bot. A failed mail is tried again at most once an hour.
+const LINK_FILE = join(DATA_DIR, 'link.json');
+let link = {};
+try { link = JSON.parse(readFileSync(LINK_FILE, 'utf8')); } catch {}
+const saveLink = () => writeFileSync(LINK_FILE, JSON.stringify(link));
+let linkTryAt = 0;
+async function linkTick(now = Date.now()) {
+  if (STATUS.connected) { if (link.downSince) { link = {}; saveLink(); STATUS.alert = null; } return; }
+  if (!link.downSince) { link = { downSince: now }; saveLink(); }
+  const waitMs = (STATUS.qr ? 5 : 30) * 60 * 1000;                   // QR code on the page = unlinked for sure; otherwise maybe just a hiccup
+  if (link.mailedAt || now - link.downSince < waitMs || now < linkTryAt) return;
+  linkTryAt = now + 60 * 60 * 1000;
+  try {
+    const { webapp_url: url } = JSON.parse(readFileSync(join(HERE, 'invoer_config.json'), 'utf8'));
+    const token = createHash('sha256').update(`kwartaal-invoer|${process.env.ANTHROPIC_API_KEY || ''}`).digest('hex').slice(0, 32);
+    const since = new Date(link.downSince).toLocaleString('nl-BE', { timeZone: 'Europe/Brussels', dateStyle: 'full', timeStyle: 'short' });
+    const text = `De WhatsApp-bot van de kwartaalmeeting is niet meer verbonden sinds ${since}. Tot dat opgelost is, komen er geen berichten in de groep.\n\n` +
+      'Opnieuw koppelen:\n1. Open http://2.28.111.79:8080 op je laptop.\n2. Op je iPhone: WhatsApp Business > Instellingen > Gekoppelde apparaten > Apparaat koppelen, en scan de QR-code.\n' +
+      '3. De pagina toont dan "Bot is verbonden met WhatsApp".\n\nStaat er geen QR-code, dan probeert de bot nog zelf opnieuw te verbinden.';
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'text/plain' }, redirect: 'follow',
+      body: JSON.stringify({ token, action: 'alert', subject: 'WhatsApp-bot is niet meer verbonden', text }) });
+    const out = JSON.parse(await res.text());
+    if (!out.ok) throw new Error(out.error || 'alert mislukt');
+    link.mailedAt = now; saveLink(); STATUS.alert = null; log('link watch: mail sent');
+  } catch (e) { STATUS.alert = `waarschuwingsmail mislukt: ${e.message}`; log('link watch:', e.message); }
+}
+setInterval(() => linkTick().catch((e) => log('link watch:', e.message)), 60 * 1000);
 
 // ---------- self-update (every 10 minutes, first check after 2 minutes) ----------
 async function updateTick() {
