@@ -1,9 +1,9 @@
 {
- "version": "20261029-1550",
+ "version": "20261222-0946",
  "files": [
   {
    "name": "bot.mjs",
-   "sha256": "a36f7b46f97878a26e0268c1a5850ccaeceee7bd206a598531ae845a492d8535"
+   "sha256": "6c430e047b4d600a9efc47455894d3ffdea6866bed6e1f58a535c47b59871b65"
   },
   {
    "name": "clubdata.mjs",
@@ -15,7 +15,7 @@
   },
   {
    "name": "pricewatch.mjs",
-   "sha256": "424c8a93e8eaeefae133cbc459452851817f84d5fdb829f18d08e12253bb2126"
+   "sha256": "82179b9068fee45363a69287b6ef50350a0446822ea0cf34064813b897b3ea77"
   },
   {
    "name": "persona.md",
@@ -31,7 +31,7 @@
   },
   {
    "name": "tickers.json",
-   "sha256": "507bea0150413414b4d720d47928ed16f706e0f06244982460d137ec815010ea"
+   "sha256": "2b9d87e9ff266e6bbdec147f748130ed7cbf6db0340cd242d739253b068d112f"
   },
   {
    "name": "trader.mjs",
@@ -39,7 +39,7 @@
   },
   {
    "name": "autopost.mjs",
-   "sha256": "3c6580d5ec216fc68ee5789da98265a48059d34d3a51d4dca9754577a9cf8b49"
+   "sha256": "0bf21eab37af525b768547f15d7c02a3922d3895e98e87f5589f07bae485b7fa"
   },
   {
    "name": "pdf.mjs",
