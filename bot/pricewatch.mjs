@@ -125,7 +125,7 @@ export async function buildDigest({ dir, holders, today = brusselsDate(), log = 
   return { date, today, indices, drops, rises, best, checked: moves.length };
 }
 
-export function startPriceWatch({ dir, dataDir, log, holders, announce, announceDigest }) {
+export function startPriceWatch({ dir, dataDir, log, holders, announce, announceDigest, connected = () => true }) {
   const stateFile = join(dataDir, 'pricewatch.json');
   let state = {};
   try { state = JSON.parse(readFileSync(stateFile, 'utf8')); } catch {}
@@ -133,6 +133,7 @@ export function startPriceWatch({ dir, dataDir, log, holders, announce, announce
   const save = () => writeFileSync(stateFile, JSON.stringify(state));
 
   async function crashTick() {
+    if (!connected()) return;                                         // unlinked from WhatsApp: write nothing, mark nothing as sent
     const { date: today, minutes } = bxl();
     if (minutes < 8 * 60 || minutes >= 22 * 60) return;              // quiet hours
     if ((state.sent[today] || 0) >= MAX_CRASH_PER_DAY) return;
@@ -164,6 +165,7 @@ export function startPriceWatch({ dir, dataDir, log, holders, announce, announce
   }
 
   async function digestTick() {
+    if (!connected()) return;
     const { date: today, minutes } = bxl();
     if (minutes < DIGEST_FROM || minutes >= DIGEST_UNTIL || state.digest.checked === today) return;
     const d = await buildDigest({ dir, holders: holders(), today, log });
