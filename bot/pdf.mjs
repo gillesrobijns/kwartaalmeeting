@@ -168,7 +168,7 @@ export async function renderReport(r) {
     doc.switchToPage(i);
     const b = doc.page.margins.bottom; doc.page.margins.bottom = 0;
     doc.font('Helvetica').fontSize(7.5).fillColor('#94a3b8').text(
-      `Gemaakt door Claude, lid 11, op ${new Date().toLocaleDateString('nl-BE', { dateStyle: 'long', timeZone: 'Europe/Brussels' })}. Op basis van het publieke dashboard: geen eurobedragen, geen beleggingsadvies.`,
+      `Gemaakt door Claude, lid 11, op ${new Date().toLocaleDateString('nl-BE', { dateStyle: 'long', timeZone: 'Europe/Brussels' })}. Op basis van het ledendashboard: geen eurobedragen, geen beleggingsadvies.`,
       X, doc.page.height - 36, { width: W, align: 'center', lineBreak: false });
     doc.page.margins.bottom = b;
   }
