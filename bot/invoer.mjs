@@ -14,6 +14,7 @@
 import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { readFeed } from './clubdata.mjs';
 
 export const MEMBERS = ['Gilles', 'Kevin', 'Robbe', 'Joran', 'Arno', 'Pieter', 'Haakon', 'Jeff', 'Niels', 'Tom'];
 const MODELS = (() => {                                         // models.json: "invoer" = sterk, "invoer_snel" = eerste lezing
@@ -35,7 +36,6 @@ const YES = /^\s*(ja+|jaja|jep|yes|ok(e|é|ay)?|klopt|correct|juist|in orde|doe 
 const NO = /^\s*(nee+|neen|stop|annuleer|annuleren|laat maar|cancel|❌)[\s!.]*$/iu;
 const UNDO_RE = /(zet (die|dat|de|het)?\s*(laatste\s*)?(rij\s*|transactie\s*)?terug|ongedaan|\bundo\b|haal (die|de|dat) (laatste )?(rij |transactie )?(weg|eruit)|verwijder (die|de|dat) laatste)/i;
 const CHECK_RE = /(klopt|nakijken|kijk.*na|check|vergelijk|controle|controleer|sheet)/i;
-const FEED_URL = process.env.FEED_URL || 'https://gillesrobijns.github.io/kwartaalmeeting/bot/feed.json';
 const bxNow = () => new Date().toLocaleString('sv-SE', { timeZone: 'Europe/Brussels' }).replace(' ', 'T');   // 2026-10-08T14:05:00
 
 const eur = (x) => new Intl.NumberFormat('nl-BE', { style: 'currency', currency: 'EUR' }).format(x);
@@ -838,7 +838,7 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
       const now = bxNow(), hour = +now.slice(11, 13), day = now.slice(0, 10);
       await followUps(hour).catch((e) => log('invoer opvolging:', e.message));
       try {
-        const feed = await (await fetch(FEED_URL, { headers: { 'cache-control': 'no-cache' } })).json();
+        const feed = readFeed();
         const sc = feed?.duvel?.scanned_at;
         if (sc && sc !== state.scan.seen) {
           const first = !state.scan.seen;
