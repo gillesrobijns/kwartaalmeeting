@@ -208,7 +208,7 @@ export function createKanalen({ invoer, getSock, log, adminJid, claudeTag = 'ðŸ¤
   async function confirmOverzicht(jid, p) {
     const msg = await I.advance(jid, p);                              // welk aandeel, prijs, bezit: dezelfde controles
     p.at = Date.now(); state.pending[jid] = p; I.saveState();
-    if (p.stage === 'voorstel' && !I.problems(p.r).length) return invoer.handle({ jid, name: p.member, text: 'ja' });
+    if (p.stage === 'voorstel' && !I.problems(p.r).length && !(p.r.let_op || []).length) return invoer.handle({ jid, name: p.member, text: 'ja' });
     await I.send(jid, msg);
     return true;
   }
@@ -308,13 +308,14 @@ export function createKanalen({ invoer, getSock, log, adminJid, claudeTag = 'ðŸ¤
         else handled = await invoer.handle({ jid: vjid, name: member, text, imgs: inputs.filter((f) => f.img).map((f) => f.img) });
       }
       const p = state.pending[vjid];
-      if (handled && p?.stage === 'voorstel' && !I.problems(p.r).length && !(p.r.onduidelijk || []).length) {
+      if (handled && p?.stage === 'voorstel' && !I.problems(p.r).length && !(p.r.onduidelijk || []).length && !(p.r.let_op || []).length && p.r.rijen.length && !(p.r.al_in_sheet || []).some((o) => !o.zeker)) {
+        const known = (p.r.al_in_sheet || []).map((o) => `â€¢ ${o.lijn}`).join('\n');
         const lines = p.r.rijen.map((x) => `â€¢ ${rowLine(x)}`).join('\n');   // geen twijfel: meteen in de sheet
         box.length = 0;
         await invoer.handle({ jid: vjid, name: member, text: 'ja' });
         const okMsg = box.find((t) => /^âœ… Staat in je sheet/.test(t));
         const rest = box.filter((t) => t !== okMsg);
-        if (okMsg) return [`Dag ${member},\n\nIk heb dit in je sheet gezet:\n${lines}\n\nDe maandagscan neemt het mee. Klopt er iets niet? Antwoord "zet het terug" en ik haal het weer weg.`, ...rest].join('\n\n');
+        if (okMsg) return [`Dag ${member},\n\nIk heb dit in je sheet gezet:\n${lines}\n\n${known ? `Dit stond er al in, dus dat liet ik weg:\n${known}\n\n` : ''}De maandagscan neemt het mee. Klopt er iets niet? Antwoord "zet het terug" en ik haal het weer weg.`, ...rest].join('\n\n');
         return box.join('\n\n');
       }
       if (!handled) {
