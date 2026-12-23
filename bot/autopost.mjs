@@ -4,14 +4,13 @@
 //   2. De Kwartaalkrant after the meeting: short text + the krant as pdf
 //   3. Duvel reminders between the end of a quarter and the meeting
 //   4. Aankoop-verjaardag: a position a member still holds turns 1, 2, 3... years old (from 12:00, max 2 per week)
-// The laptop publishes the facts in bot/feed.json (duvel status, krant); previews go to Gilles only.
+// The laptop sends the facts in feed.json (duvel status, krant); previews go to Gilles only.
 
 import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { bxDate, bxMinutes, weekday } from './trader.mjs';
-import { fetchDashboardData } from './clubdata.mjs';
+import { fetchDashboardData, readFeed } from './clubdata.mjs';
 
-const FEED_URL = process.env.FEED_URL || 'https://gillesrobijns.github.io/kwartaalmeeting/bot/feed.json';
 const addDays = (ds, n) => { const d = new Date(`${ds}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 const longDate = (ds) => new Date(`${ds}T12:00:00Z`).toLocaleDateString('nl-BE', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' });
 const names = (a) => (a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} en ${a[a.length - 1]}`);
@@ -27,10 +26,9 @@ export function startAutopost({ dataDir, log, getSock, groups, adminJid, trader,
     if (Date.now() - feedFetched < 30 * 60 * 1000) return feed;
     feedFetched = Date.now();
     try {
-      const r = await fetch(`${FEED_URL}?t=${Date.now()}`, { headers: { 'cache-control': 'no-cache' } });
-      if (r.status === 404) { feed = null; return feed; }
-      if (!r.ok) throw new Error(`feed HTTP ${r.status}`);
-      feed = await r.json(); status.feedAt = new Date().toISOString(); status.feedError = null;
+      feed = readFeed();
+      if (!feed) return feed;
+      status.feedAt = new Date().toISOString(); status.feedError = null;
     } catch (e) { status.feedError = e.message; }
     return feed;
   }
