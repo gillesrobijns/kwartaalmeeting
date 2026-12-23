@@ -1,9 +1,9 @@
 {
- "version": "20261222-0946",
+ "version": "20261223-1337",
  "files": [
   {
    "name": "bot.mjs",
-   "sha256": "6c430e047b4d600a9efc47455894d3ffdea6866bed6e1f58a535c47b59871b65"
+   "sha256": "714ab63d0ca8e4295cf8a28a3c0fc01389a9782c052aa234736678ed49330e0e"
   },
   {
    "name": "clubdata.mjs",
@@ -51,7 +51,7 @@
   },
   {
    "name": "invoer.mjs",
-   "sha256": "aa01fae9f5dde23953af1a0ce791c4724119ec5ecee39a29e0718a2e6339167d"
+   "sha256": "134babbdca37220e5d17975c5d157e035b8e35be19e7eac498f398a3a21b6b7e"
   },
   {
    "name": "invoer_config.json",
@@ -63,7 +63,7 @@
   },
   {
    "name": "kanalen.mjs",
-   "sha256": "b6b9620b9f352db8a19e4ad126de041026cae648a21f0c8465edc1aeb8959fb3"
+   "sha256": "13fb0e44910def0244adae235d966b889c6c9f7fcef7b53b422b63a00d89e65c"
   },
   {
    "name": "pipeline.mjs",
