@@ -134,7 +134,7 @@ const persona = readFileSync(join(HERE, 'persona.md'), 'utf8');
 
 // ---------- club data ----------
 let club = { summary: 'CLUBDATA: (nog niet geladen)', stocks: [] };
-let trader = null, autopost = null, pdfLib = null, invoer = null, kanalen = null;                // phase 2/3 modules, loaded below (optional)
+let trader = null, autopost = null, pdfLib = null, invoer = null, kanalen = null, bundler = null;                // phase 2/3 modules, loaded below (optional)
 async function refreshClub() {
   try { club = await fetchClubSummary(); log(`club data loaded (${club.summary.length} chars, ${club.stocks.length} stocks)`); }
   catch (e) { log('club data refresh failed:', e.message); }
@@ -685,6 +685,8 @@ async function handlePrivate(msg) {
   const text = raw.toLowerCase();
   const from = msg.key.remoteJid;
   if (await adminCommand(from, text)) return;
+  const album = normalizeMessageContent(msg.message)?.albumMessage;   // "er komen N foto's": de foto's volgen als losse berichten
+  if (album) { if (bundler && album.expectedImageCount && await isClubMember(msg)) bundler.expect(from, album.expectedImageCount); return; }
   if (text !== '/beheerder') { if (raw || hasImage(msg) || hasDoc(msg)) await privateChat(msg, raw); return; }
   if (adminJid()) {
     await sock.sendMessage(from, { text: adminJid() === from ? '✅ Je bent al de beheerder.' : 'Er is al een beheerder.' });
@@ -704,6 +706,16 @@ async function privateChat(msg, text) {
   const from = msg.key.remoteJid;
   if (!(await isClubMember(msg))) { log(`ignored DM from non-member ${from}`); return; }
   const name = msg.pushName || 'iemand';
+  // Photos are collected first and handled together (an album arrives as one message per photo; the double-tap
+  // protection below used to drop all but the first). Text sent right after the photos goes along with them.
+  if (bundler && hasImage(msg)) {
+    remember(from, name, `[foto]${text ? ` ${text}` : ''}`);
+    const assoc = msg.message?.messageContextInfo?.messageAssociation;
+    bundler.photo(from, { id: msg.key.id, msg, text, imgs: imagesOf(msg, null), replaces: assoc?.parentMessageKey?.id });
+    sock.sendPresenceUpdate('composing', from).catch(() => {});
+    return;
+  }
+  if (bundler?.has(from) && text && !hasDoc(msg) && !isForMonkey(text)) { remember(from, name, text); bundler.text(from, text); return; }
   if (Date.now() - (cooldown.get(from) || 0) < 5000) return;      // double-tap protection
   cooldown.set(from, Date.now());
   remember(from, name, hasImage(msg) ? `[foto]${text ? ` ${text}` : ''}` : text);
@@ -714,6 +726,12 @@ async function privateChat(msg, text) {
     remember(from, 'De aap', reply);
     return;
   }
+  await answerPrivate(msg, text, hasImage(msg) ? await imagesOf(msg, null) : []);
+}
+
+async function answerPrivate(msg, text, imgs, tooMany = 0) {
+  const from = msg.key.remoteJid;
+  const name = msg.pushName || 'iemand';
   if (kanalen) {                                                   // overzicht/borderel als bestand, /formulier
     try {
       const files = hasDoc(msg) ? await docsOf(msg) : [];
@@ -722,8 +740,7 @@ async function privateChat(msg, text) {
   }
   if (invoer) {                                                     // transactie doorgeven (screenshot of tekst)
     try {
-      const imgs = hasImage(msg) ? await imagesOf(msg, null) : [];
-      if (await invoer.handle({ jid: from, name, text, imgs })) { await sock.sendPresenceUpdate('paused', from).catch(() => {}); return; }
+      if (await invoer.handle({ jid: from, name, text, imgs, tooMany })) { await sock.sendPresenceUpdate('paused', from).catch(() => {}); return; }
     } catch (e) { log('invoer error:', e.message); }
   }
   const { total, mine } = dmCount(from);
@@ -736,7 +753,7 @@ async function privateChat(msg, text) {
   }
   await sock.sendPresenceUpdate('composing', from).catch(() => {});
   let answer;
-  try { answer = await askClaude(from, name, text || '(stuurt een foto zonder tekst)', '', true, await imagesOf(msg, contextOf(msg))); }
+  try { answer = await askClaude(from, name, text || `(stuurt ${imgs.length > 1 ? `${imgs.length} foto's` : 'een foto'} zonder tekst)`, '', true, imgs.length ? imgs : await imagesOf(msg, contextOf(msg))); }
   catch (e) {
     log('claude DM error:', e.status || '', e.message);
     answer = 'Even een kortsluiting in mijn hoofd. Probeer het zo nog eens.';
@@ -1316,6 +1333,14 @@ if (autopostMod) {
 const invoerMod = await import('./invoer.mjs').catch((e) => { log('invoer module not loaded:', e.message); return null; });
 if (invoerMod) {
   invoer = invoerMod.createInvoer({ anthropic, getSock: () => sock, log, dataDir: DATA_DIR, hereDir: HERE, adminJid, claudeTag: CLAUDE_TAG });
+  if (invoerMod.createBundler) bundler = invoerMod.createBundler({
+    onFlush: async ({ msg, text, imgs, sent, failed, tooMany }) => {
+      log(`photos: ${imgs.length} of ${sent} together`);
+      if (failed) await sock.sendMessage(msg.key.remoteJid, { text: CLAUDE_TAG + (sent === 1 ? 'Ik kon je foto niet openen. Stuur hem nog eens?' : `⚠️ ${failed} van je ${sent} foto's kon ik niet openen. Stuur die nog eens?`) }).catch(() => {});
+      if (!imgs.length) return;
+      await answerPrivate(msg, text, imgs, tooMany).catch((e) => log('photos error:', e.message));
+    },
+  });
   log('invoer started');
   const kanalenMod = await import('./kanalen.mjs').catch((e) => { log('kanalen module not loaded:', e.message); return null; });
   if (kanalenMod) {
