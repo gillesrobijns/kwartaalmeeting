@@ -401,10 +401,10 @@ async function composeVerdict(f) {
 async function verdictPreview(to) {
   let f;
   try { f = await verdictFacts(); }
-  catch (e) { await sock.sendMessage(to, { text: CLAUDE_TAG + `Het publieke dashboard is niet bereikbaar (${e.message}). Probeer het straks opnieuw met /meeting.` }); return; }
+  catch (e) { await sock.sendMessage(to, { text: CLAUDE_TAG + `Het ledendashboard is niet bereikbaar (${e.message}). Probeer het straks opnieuw met /meeting.` }); return; }
   if (!f.quarter) {
     verdict.armed = true; verdict.pending = null; saveVerdict();
-    await sock.sendMessage(to, { text: CLAUDE_TAG + `Het publieke dashboard toont ${f.waiting ? qLabel(f.waiting) : 'het kwartaal'} nog niet: dat gebeurt pas de dag na de meeting, bij de volgende update van het dashboard. Ik kijk elk half uur en stuur je het voorbeeld van de aap zodra het er staat. Zonder jouw "ja" gaat er niets naar de groep.` });
+    await sock.sendMessage(to, { text: CLAUDE_TAG + `Het ledendashboard toont ${f.waiting ? qLabel(f.waiting) : 'het kwartaal'} nog niet: dat gebeurt pas de dag na de meeting, bij de volgende update van het dashboard. Ik kijk elk half uur en stuur je het voorbeeld van de aap zodra het er staat. Zonder jouw "ja" gaat er niets naar de groep.` });
     return;
   }
   const text = await composeVerdict(f);
