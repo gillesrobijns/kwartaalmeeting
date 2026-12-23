@@ -1,8 +1,19 @@
-// Reads the PUBLIC dashboard (GitHub Pages) and turns it into a compact text
-// summary for Claude. The public dashboard holds no euro amounts (values are
+// Reads the member version of the dashboard and turns it into a compact text
+// summary for Claude. That version holds no euro amounts (values are
 // indexed), so nothing private can leak through the bot.
+// The laptop sends it straight to this server (server/club_publish.py), into pipeline/club/.
 
-const PUBLIC_URL = process.env.DASHBOARD_URL || 'https://gillesrobijns.github.io/kwartaalmeeting/';
+import { readFileSync } from 'node:fs';
+import { join, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+export const CLUB_DIR = process.env.CLUB_DIR || join(dirname(fileURLToPath(import.meta.url)), 'pipeline', 'club');
+// The feed (Duvel status, krant); null when the laptop has not sent one yet.
+export function readFeed() {
+  try { return JSON.parse(readFileSync(join(CLUB_DIR, 'feed.json'), 'utf8')); }
+  catch (e) { if (e.code === 'ENOENT') return null; throw e; }
+}
+const readPage = () => readFileSync(join(CLUB_DIR, 'index.html'), 'utf8');
 const MARKER = 'const DASHBOARD_DATA = ';
 
 const pct = (x) => (x == null || Number.isNaN(x)) ? '?' : `${x >= 0 ? '+' : ''}${(x * 100).toFixed(1)}%`;
@@ -42,7 +53,7 @@ export function buildSummary(d) {
   const q = d.quarters[latest];
   const out = [];
 
-  out.push(`CLUBDATA (bron: publiek dashboard, gegenereerd ${String(meta.generated_at || '').slice(0, 16)})`);
+  out.push(`CLUBDATA (bron: ledendashboard, gegenereerd ${String(meta.generated_at || '').slice(0, 16)})`);
   out.push(`Leden: ${(meta.members || []).join(', ')}. Club gestart ${meta.inception_date}.`);
   out.push(`Laatst afgesloten kwartaal: ${label(latest)} (${String(q.start_date).slice(0, 10)} t.e.m. ${String(q.end_date).slice(0, 10)}).`);
   if (locked) out.push(`${label(locked)} loopt nog en is geheim tot de volgende kwartaalmeeting: geef daar geen cijfers over.`);
@@ -103,9 +114,7 @@ export function buildSummary(d) {
 }
 
 export async function fetchClubSummary() {
-  const res = await fetch(PUBLIC_URL, { headers: { 'cache-control': 'no-cache' } });
-  if (!res.ok) throw new Error(`dashboard HTTP ${res.status}`);
-  const data = extractJson(await res.text());
+  const data = extractJson(readPage());
   const meta = data.meta || {};
   const latest = meta.latest_quarter;
   const stocks = new Set();
@@ -117,10 +126,8 @@ export async function fetchClubSummary() {
   return { summary: buildSummary(data), stocks: [...stocks], holders };
 }
 
-// The whole public dashboard data (what anyone can see on the site). Used for the aap's verdict
-// after a meeting: only quarters that are already revealed publicly are in here.
+// The whole member dashboard data. Used for the aap's verdict after a meeting: only quarters
+// that are already revealed to the members are in here.
 export async function fetchDashboardData() {
-  const res = await fetch(`${PUBLIC_URL}?t=${Date.now()}`, { headers: { 'cache-control': 'no-cache' } });
-  if (!res.ok) throw new Error(`dashboard HTTP ${res.status}`);
-  return extractJson(await res.text());
+  return extractJson(readPage());
 }
