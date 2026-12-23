@@ -64,6 +64,7 @@ const TOOL = {
             datum: { type: ['string', 'null'], description: 'Uitvoerings- of betaaldatum als YYYY-MM-DD. Ontbreekt het jaar: het jongste jaar dat niet in de toekomst ligt. null als er geen datum is.' },
             kandidaten: { type: 'array', items: { type: 'string' }, description: 'Alleen bij twijfel: tot 3 namen uit de AANDELENLIJST die kunnen passen. Leeg als het zeker één naam is.' },
             isin: { type: ['string', 'null'], description: 'De ISIN (2 letters + 10 tekens) als die op de afbeelding of in het bericht staat, anders null.' },
+            toch_ingeven: { type: 'boolean', description: 'true alleen als het lid uitdrukkelijk zegt dat deze rij een andere transactie is dan die al in de sheet staat.' },
             ticker: { type: ['string', 'null'], description: 'De beurscode zoals op de afbeelding of in het bericht (bv. EUNL, IWDA, ASML), anders null. Niet zelf bedenken.' },
           },
           required: ['type', 'aandeel', 'in_lijst', 'aantal', 'totaal_eur', 'munt_gezien', 'datum'],
@@ -75,11 +76,52 @@ const TOOL = {
         description: 'Alleen bij een portefeuilleoverzicht: elke positie met het aantal stuks. Geen cash. Anders leeg.',
         items: { type: 'object', properties: { aandeel: { type: 'string', description: 'Naam uit de AANDELENLIJST als het erin staat, anders zoals op de afbeelding.' }, aantal: { type: ['number', 'null'] } }, required: ['aandeel', 'aantal'] },
       },
+      antwoord: { type: ['string', 'null'], description: 'Alleen als het lid in zijn tekst iets vraagt of opmerkt dat een antwoord verdient: dat antwoord, in het Nederlands, in één tot drie duidelijke zinnen. Zakelijk en vriendelijk, geen grappen. Toon de rijen niet opnieuw (dat doet de code) en zeg nooit dat iets ingegeven is. Anders null.' },
       zekerheid: { type: 'number', description: 'Hoe zeker je bent dat alle rijen juist zijn, tussen 0 en 1.' },
     },
     required: ['is_transactie', 'rijen', 'onduidelijk', 'zekerheid'],
   },
 };
+
+// ---------- meerdere foto's samen (album) ----------
+// WhatsApp stuurt een album als losse berichten, één per foto. Deze bundel wacht tot er even geen nieuwe foto meer komt
+// en geeft ze dan in één keer door. Zegt WhatsApp vooraf hoeveel foto's er komen, dan wacht hij daar (begrensd) op.
+export const MAX_PHOTOS = 20;                                    // per keer; de rest wordt gemeld, niet stil weggelaten
+export function createBundler({ onFlush, quietMs = 5000, albumMs = 30000 }) {
+  const open = new Map();                                         // jid -> { msg, texts, photos: Map(id -> Promise<imgs>), expected, timer }
+  const done = new Set();                                         // id's van foto's die al doorgegeven zijn
+  const get = (jid) => { if (!open.has(jid)) open.set(jid, { msg: null, texts: [], photos: new Map(), expected: 0, timer: null }); return open.get(jid); };
+  function arm(jid) {
+    const b = open.get(jid);
+    clearTimeout(b.timer);
+    b.timer = setTimeout(async () => {
+      open.delete(jid);
+      if (!b.msg) return;                                          // wel aangekondigd, geen enkele foto gekomen
+      for (const id of b.photos.keys()) { done.add(id); if (done.size > 200) done.delete(done.values().next().value); }
+      const got = await Promise.all(b.photos.values());
+      const all = got.flat();
+      await onFlush({ msg: b.msg, text: b.texts.join('\n'), failed: got.filter((x) => !x.length).length, imgs: all.slice(0, MAX_PHOTOS), sent: b.photos.size, tooMany: Math.max(0, all.length - MAX_PHOTOS) });
+    }, b.expected > b.photos.size ? albumMs : quietMs);
+  }
+  return {
+    has: (jid) => open.has(jid),
+    expect(jid, n) { get(jid).expected += n; arm(jid); },
+    // replaces: id van dezelfde foto in gewone kwaliteit; WhatsApp stuurt een HD-foto soms twee keer.
+    photo(jid, { id, msg, text, imgs, replaces }) {
+      if (replaces && done.has(replaces)) return;                  // HD-versie van een foto die al gelezen wordt
+      const b = get(jid);
+      b.msg ||= msg;
+      if (text && !b.texts.includes(text)) b.texts.push(text);
+      const safe = Promise.resolve(imgs).catch(() => []);
+      if (replaces && b.photos.has(replaces)) {
+        const old = b.photos.get(replaces);
+        b.photos.set(replaces, safe.then((x) => (x.length ? x : old)));
+      } else b.photos.set(id, safe);
+      arm(jid);
+    },
+    text(jid, text) { get(jid).texts.push(text); arm(jid); },
+  };
+}
 
 const RULES = `Je leest transacties uit berichten van leden van een beleggingsclub (tien vrienden, Belgen). ` +
   `Ze sturen een screenshot van hun broker (meestal Bolero, soms DEGIRO, Keytrade of Revolut) of typen wat ze deden. ` +
@@ -88,6 +130,11 @@ const RULES = `Je leest transacties uit berichten van leden van een beleggingscl
   `- Eén rij per transactie. Een screenshot met meerdere transacties geeft meerdere rijen.\n` +
   `- Een geannuleerde, geweigerde of nog niet uitgevoerde order (bv. "Geannuleerd", "Cancelled", "Mislukt", "In behandeling", een doorstreept bedrag) is geen transactie: laat die weg.\n` +
   `- Overlappen twee screenshots (dezelfde transactie staat op beide), neem die transactie maar één keer.\n` +
+  `- Krijg je meerdere screenshots, lees ze dan samen als één geheel. Een transactie die in een lijst staat én op een detailscherm, is één rij: neem het aantal, het totaal en de datum van het detailscherm.\n` +
+  `- In sommige rekeninglijsten staat elke aankoop of verkoop twee keer met hetzelfde bedrag, één keer met + en één keer met -, een of enkele dagen uit elkaar (transactiedatum en valutadatum). Dat is één transactie, met de vroegste van de twee datums. In zo'n lijst draagt bij een aankoop de + de transactiedatum en bij een verkoop de -. Zie je van een transactie alleen de regel met de valutadatum, zet datum dan op null.\n` +
+  `- Toont een scherm zowel een transactiedatum als een valutadatum, neem dan de transactiedatum.\n` +
+  `- Staat een transactie alleen in een lijst zonder aantal stuks, geef ze dan toch, met aantal null.\n` +
+  `- Stortingen, overschrijvingen, provisionering van de rekening, kosten en rente zijn geen transacties: laat die weg.\n` +
   `- Buy = aankoop, Sell = verkoop, Dividend = ontvangen dividend.\n` +
   `- totaal_eur is het TOTAAL in euro, niet de koers per aandeel. Bij een aankoop: inclusief makelaarsloon en beurstaks. Bij een verkoop: wat er netto binnenkwam. Bij dividend: het netto bedrag na roerende voorheffing.\n` +
   `- Staat het totaal alleen in een andere munt (bv. dollar), zet totaal_eur op null en munt_gezien op die munt. Reken zelf NIET om.\n` +
@@ -96,8 +143,9 @@ const RULES = `Je leest transacties uit berichten van leden van een beleggingscl
   `- Twijfel je tussen meerdere namen uit de AANDELENLIJST (fondsen met een gelijkaardige naam, aandelenklassen, een naam die maar half overeenkomt), zet ze dan in "kandidaten" en kies niet zelf. Is het zeker één naam, laat "kandidaten" leeg.\n` +
   `- Verzin niets. Wat je niet ziet, is null, en je zet een vraag in "onduidelijk".\n` +
   `- Een portefeuilleoverzicht (posities en waarde) is GEEN transactie. Zet dan elke positie met het aantal stuks in "posities".\n` +
-  `- Komt er een vorige versie en een correctie van het lid mee, pas dan de vorige versie aan volgens de correctie. Wat het lid zegt, gaat voor op de afbeelding.\n` +
-  `- "onduidelijk" bevat ALLEEN vragen die echt nog open staan, kort en aan het lid gericht ("je"). Is alles duidelijk, laat het leeg. Herhaal niet wat het lid al zei en leg niet uit wat je deed.`;
+  `- Komt er een vorige versie en een correctie van het lid mee, pas dan de vorige versie aan volgens de correctie. Wat het lid zegt, gaat voor op de afbeelding. Lees zijn antwoord in de context van het laatste bericht van de bot (rijnummers, "die laatste", "allebei"). Geef altijd de volledige nieuwe lijst terug, ook als er niets verandert.\n` +
+  `- Staat iets wel op de afbeelding maar niet in de vorige versie, dan is het bewust weggelaten of al ingegeven: voeg het alleen toe als het lid erom vraagt.\n` +
+  `- "onduidelijk" bevat ALLEEN vragen die echt nog open staan, kort en aan het lid gericht ("je"). Een ontbrekend aantal, totaal of datum hoort er niet in: dat vraagt de code zelf. Is alles duidelijk, laat het leeg. Herhaal niet wat het lid al zei en leg niet uit wat je deed.`;
 
 export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJid, claudeTag = '🤖 Claude: ', jobs = true }) {
   // Andere kanalen (mail, formulier, broker-meldingen: kanalen.mjs) praten via een virtueel adres zoals "mail:Kevin".
@@ -156,13 +204,13 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
       ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: i.data } }
       : { type: 'image', source: { type: 'base64', media_type: i.media_type, data: i.data } });
     let prompt = `Vandaag is het ${today()}.\n`;
-    if (previous) prompt += `\nVORIGE VERSIE (die jij eerder las):\n${JSON.stringify(previous)}\n\nCORRECTIE VAN HET LID: "${correction}"\n`;
+    if (previous) prompt += `\nVORIGE VERSIE (die jij eerder las):\n${JSON.stringify(previous)}\n\nANTWOORD VAN HET LID: "${correction}"\n`;
     else prompt += `\nBericht van het lid: "${text || '(alleen een afbeelding)'}"\n`;
     if (hint) prompt += `\n${hint}\n`;
     parts.push({ type: 'text', text: prompt });
     const req = {
       model,
-      max_tokens: maxTokens || 2000,
+      max_tokens: maxTokens || (imgs?.length ? Math.min(16000, 3000 + 1000 * imgs.length) : 2000),   // een lijst of album geeft veel rijen
       system: [
         { type: 'text', text: RULES },
         { type: 'text', text: `AANDELENLIJST (namen zoals in de sheets van de club):\n${stockList().join('\n')}`, cache_control: { type: 'ephemeral' } },
@@ -196,6 +244,14 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     }
     return out;
   }
+  const rowProblems = (row) => {                                   // hetzelfde voor één rij, kort (voor een reeks)
+    const out = [];
+    if (row.type !== 'Dividend' && !(row.aantal > 0)) out.push('hoeveel stuks');
+    if (!(row.totaal_eur > 0)) out.push(row.munt_gezien && row.munt_gezien !== 'EUR' ? `het totaal in euro (ik zie alleen ${row.munt_gezien})` : 'het totaal in euro');
+    if (!row.datum || !/^\d{4}-\d{2}-\d{2}$/.test(row.datum)) out.push('de datum');
+    else if (row.datum > today() || row.datum < '2021-01-01') out.push(`de juiste datum (${dmy(row.datum)} kan niet kloppen)`);
+    return out;
+  };
   const needsStrong = (r) => !r || r.zekerheid < 0.8 || (r.rijen || []).some((x) => !x.in_lijst);
 
   // ---------- controles vóór het voorstel ----------
@@ -222,6 +278,7 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
   function normalize(r) {                                          // namen gelijkzetten met de lijst, in_lijst door de code laten bepalen
     const byUp = new Map(stockList().map((n) => [UP(n), n]));
     for (const x of r.rijen || []) {
+      if (x.toch_ingeven) { x.dup_ok = true; x.force = true; }
       x.leesnaam ||= x.aandeel;                                    // de naam zoals op de screenshot: daarop groeperen we de vragen
       const hit = byUp.get(UP(x.aandeel));
       if (hit) { x.aandeel = hit; x.in_lijst = true; } else if (!x.nieuw) x.in_lijst = false;
@@ -236,6 +293,20 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
       if (seen.has(k)) return false;
       seen.add(k); return true;
     });
+    // Zelfde transactie uit een lijst (zonder aantal, soms twee keer) en van een detailscherm (met aantal): samen één rij.
+    for (let i = 0; i < r.rijen.length; i++) for (let j = r.rijen.length - 1; j > i; j--) {
+      const a = r.rijen[i], b = r.rijen[j];
+      const oneList = a.type === 'Dividend' || !(a.aantal > 0) || !(b.aantal > 0) || !a.datum !== !b.datum;
+      if (!oneList || a.type !== b.type || UP(a.aandeel) !== UP(b.aandeel) || !(a.totaal_eur > 0) || a.totaal_eur !== b.totaal_eur) continue;
+      if (a.aantal > 0 && b.aantal > 0 && a.aantal !== b.aantal) continue;
+      if (a.datum && b.datum && dayDiff(a.datum, b.datum) > 5) continue;
+      const full = b.aantal > 0 && !(a.aantal > 0) ? b : a;
+      const first = [a.datum, b.datum].filter(Boolean).sort()[0] || null;
+      a.datum = (full.aantal > 0 && full.datum) || first;
+      a.aantal = full.aantal;
+      a.isin ||= b.isin; a.ticker ||= b.ticker;
+      r.rijen.splice(j, 1);
+    }
     if (r.rijen.length < before) r.dubbel_weg = (r.dubbel_weg || 0) + before - r.rijen.length;
   }
 
@@ -369,10 +440,70 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     ? `Dividend · ${h.stock} · ${dmy(h.date)}`
     : `${TYPE_NL[h.type] || h.type} · ${num(h.qty)} × ${h.stock} · ${dmy(h.date)}`);
 
+  // Staat deze rij van een reeks al zeker in de sheet? Dan laten we ze weg zonder te vragen (het voorstel meldt het).
+  // Zeker = zelfde aandeel en type, en ofwel hetzelfde bedrag, ofwel hetzelfde aantal op dezelfde dag.
+  function knownRow(sh, x) {
+    if (x.dup_ok) return null;
+    const same = (a, b) => a > 0 && b > 0 && Math.abs(a - b) < 0.005;
+    if (x.type === 'Dividend') {                                   // in de sheet staat soms de ex-datum: die ligt weken vóór de betaaldag
+      return (sh.div || []).find((d) => UP(d.stock) === UP(x.aandeel) && same(Math.abs(d.amount), x.totaal_eur) && d.date && x.datum && dayDiff(d.date, x.datum) <= 45);
+    }
+    const c = sh.tx.filter((t) => UP(t.stock) === UP(x.aandeel) && t.type === x.type && t.date);
+    if (x.aantal > 0 && x.datum) return c.find((t) => Math.abs(t.qty - x.aantal) < 1e-6 && (t.date === x.datum || (same(Math.abs(t.total), x.totaal_eur) && dayDiff(t.date, x.datum) <= 5)));
+    const hits = c.filter((t) => same(Math.abs(t.total), x.totaal_eur) && (!(x.aantal > 0) || Math.abs(t.qty - x.aantal) < 1e-6) && (!x.datum || dayDiff(t.date, x.datum) <= 5));
+    return hits.length === 1 ? hits[0] : null;
+  }
+
+  // Een reeks: alle controles in één overzichtelijk bericht, in plaats van één vraag per rij. Wat (waarschijnlijk) al in de
+  // sheet staat, gaat eruit; wat vreemd lijkt, staat onder "Kijk even na"; wat onvolledig is, onder "Hier mist nog iets".
+  async function advanceBatch(p) {
+    const r = p.r;
+    p.batch = true;
+    p.stage = 'voorstel';
+    if (p.sheet === undefined) p.sheet = (await sheetRows(p.member)) || false;
+    const sh = p.sheet;
+    if (sh) for (const x of [...r.rijen]) {
+      if (x.dup_ok) continue;
+      const isDiv = x.type === 'Dividend';
+      const sure = knownRow(sh, x);
+      const hit = sure || (!x.datum ? null : isDiv
+        ? (sh.div || []).find((d) => UP(d.stock) === UP(x.aandeel) && d.date && dayDiff(d.date, x.datum) <= 5)
+        : sh.tx.find((t) => UP(t.stock) === UP(x.aandeel) && t.type === x.type && x.aantal > 0 && Math.abs(t.qty - x.aantal) < 1e-6 && t.date && dayDiff(t.date, x.datum) <= 5));
+      if (!hit) { if (!rowProblems(x).length) x.dup_ok = true; continue; }
+      const total = Math.abs(isDiv ? hit.amount : hit.total);
+      const lijn = sheetLine(hit, isDiv) + (total > 0 ? ` · ${eur(total)}` : '')
+        + (sure ? '' : ` (jij stuurt nu ${[hit.date !== x.datum ? dmy(x.datum) : '', x.totaal_eur > 0 ? eur(x.totaal_eur) : ''].filter(Boolean).join(', ')})`);
+      r.al_in_sheet = [...(r.al_in_sheet || []).filter((o) => o.lijn !== lijn), { lijn, zeker: !!sure, rij: clean({ rijen: [x] }).rijen[0] }];
+      r.rijen.splice(r.rijen.indexOf(x), 1);
+    }
+    const known = r.al_in_sheet || [];
+    if (!r.rijen.length) {
+      if (known.every((o) => o.zeker)) { p.stage = 'klaar'; return `Alles wat je stuurde, staat al in je sheet. Ik doe dus niets.\n${known.map((o) => `• ${o.lijn}`).join('\n')}`; }
+      return proposal(p.member, r, p);
+    }
+    r.rijen = [...r.rijen.filter((x) => !rowProblems(x).length), ...r.rijen.filter((x) => rowProblems(x).length)];
+    r.let_op = [];
+    const held = sh ? holdings(sh) : null;
+    const order = [...r.rijen].sort((a, b) => (a.datum || '9999').localeCompare(b.datum || '9999') || (a.type === 'Buy' ? -1 : 1));
+    for (const x of order) {
+      if (x.type === 'Dividend' || !(x.aantal > 0)) continue;
+      const k = UP(x.aandeel), n = r.rijen.indexOf(x) + 1, have = held?.[k] || 0;
+      if (held && x.type === 'Sell' && x.aantal > have + 1e-6 && !x.bezit_ok) r.let_op.push(`Rij ${n}: volgens je sheet heb je ${have > 1e-6 ? `minder dan ${num(x.aantal)} ${x.aandeel}` : `geen ${x.aandeel}`}. Ontbreekt er nog een aankoop?`);
+      if (held) held[k] = have + (x.type === 'Buy' ? x.aantal : -x.aantal);
+      if (!x.in_lijst || x.prijs_ok || rowProblems(x).length) continue;
+      const ref = await refPrice(x.aandeel, x.datum);
+      const per = x.totaal_eur / x.aantal;
+      if (ref && (per / ref.price_eur > 1.25 || per / ref.price_eur < 0.75)) r.let_op.push(`Rij ${n}: dat is ${eur(per)} per aandeel, terwijl ${x.aandeel} rond ${eur(ref.price_eur)} stond. Kloppen het aantal en het totaal?`);
+      else x.prijs_ok = true;
+    }
+    return proposal(p.member, r, p);
+  }
+
   // Zet p.stage en geeft het bericht terug. Volgorde: welk aandeel → wat ontbreekt → dubbel → prijs → bezit → voorstel.
   async function advance(jid, p) {
     const r = p.r;
     normalize(r);
+    r.rijen.sort((a, b) => (a.datum || '9999').localeCompare(b.datum || '9999'));   // oudste eerst: nodig voor de bezitcontrole
     // welk aandeel en de ISIN vraagt de code zelf; dezelfde vraag van het model niet nog eens stellen
     r.onduidelijk = (r.onduidelijk || []).filter((q) => !/(lijst|welk(e)? (aandeel|fonds)|bedoel je (een|het|de)|nieuw (aandeel|fonds)|ISIN)/i.test(q));
     for (const [i, x] of r.rijen.entries()) {
@@ -408,6 +539,7 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     // Het fonds is gekozen of door de code herkend: een vraag van het model over welk fonds het is, valt dan weg.
     const settled = r.rijen.filter((x) => x.herkend || x.id_tried).flatMap((x) => [x.aandeel, x.leesnaam, x.ticker, x.isin]).filter(Boolean).map(UP);
     r.onduidelijk = (r.onduidelijk || []).filter((q) => !(settled.some((s) => UP(q).includes(s)) && /fonds|onder|bedoel|zelfde|dist|acc/i.test(q)));
+    if (p.batch || r.rijen.length > 1) return advanceBatch(p);
     if (problems(r).length) { p.stage = 'voorstel'; return proposal(p.member, r); }   // eerst aanvullen, dan controleren
 
     if (p.sheet === undefined) p.sheet = (await sheetRows(p.member)) || false;
@@ -451,6 +583,7 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
   async function step(jid, p, prefix = '', suffix = '') {
     await typing(jid);
     const msg = (await advance(jid, p)) + suffix;
+    if (p.stage === 'klaar') { delete state.pending[jid]; saveState(); await send(jid, prefix + msg); return; }
     p.vraag = msg;                                                 // om de open vraag te herhalen na een wedervraag
     p.at = Date.now();
     state.pending[jid] = p;
@@ -472,7 +605,7 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     }
     return newR;
   };
-  const clean = (r) => ({ ...r, rijen: (r.rijen || []).map((x) => Object.fromEntries(Object.entries(x).filter(([k]) => !FLAGS.includes(k)))) });
+  const clean = ({ al_in_sheet, dubbel_weg, let_op, te_veel, antwoord, ...r }) => ({ ...r, rijen: (r.rijen || []).map((x) => Object.fromEntries(Object.entries(x).filter(([k]) => !FLAGS.includes(k)))) });
 
   // ---------- posities nakijken (screenshot van je portefeuille tegen je sheet) ----------
   // Noemt alleen WELKE aandelen niet kloppen en of het meer of minder is, nooit aantallen.
@@ -741,7 +874,34 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
   }
 
   // ---------- tonen ----------
-  function proposal(member, r) {
+  const span = (a, b) => (a === b ? `rij ${a}` : b === a + 1 ? `rij ${a} en ${b}` : `rij ${a} tot ${b}`);
+  function batchProposal(member, r) {
+    const ready = r.rijen.filter((x) => !rowProblems(x).length).length, n = r.rijen.length;
+    const line = (x, i) => {
+      const first = r.rijen.findIndex((y) => !y.in_lijst && UP(y.aandeel) === UP(x.aandeel)) === i;
+      return `${i + 1}. ${dmy(x.datum)} · ${TYPE_NL[x.type]} ${x.type !== 'Dividend' && x.aantal > 0 ? `${num(x.aantal)} × ` : ''}${x.aandeel} · ${x.totaal_eur > 0 ? eur(x.totaal_eur) : '?'}`
+        + (x.in_lijst || !first ? '' : ` (nieuw voor de club${x.isin ? `, ISIN ${x.isin}` : ''})`);
+    };
+    const lines = r.rijen.map(line);
+    const parts = [];
+    if (ready) parts.push(`*Klaar voor de sheet van ${member}*\n${lines.slice(0, ready).join('\n')}`);
+    if (ready < n) parts.push(`*Hier mist nog iets*\n${lines.slice(ready).map((l, k) => `${l}\n    → ${rowProblems(r.rijen[ready + k]).join(' en ')}?`).join('\n')}`);
+    const label = (x) => (UP(x.leesnaam) !== UP(x.aandeel) ? x.leesnaam : x.ticker || x.herkend);
+    const same = [...new Map(r.rijen.filter((x) => x.herkend && UP(label(x)) !== UP(x.aandeel)).map((x) => [x.aandeel, `${label(x)} heet bij de club *${x.aandeel}*, dus zo zet ik het in je sheet.`])).values()];
+    const check = [...(r.let_op || []), ...(r.onduidelijk || []).slice(0, 3), ...same,
+      ...(r.te_veel ? [`Ik lees hoogstens ${MAX_PHOTOS} foto's per keer. De laatste ${r.te_veel} heb ik niet bekeken: stuur die straks nog eens.`] : [])];
+    if (check.length) parts.push(`*Kijk even na*\n${check.map((q) => `• ${q}`).join('\n')}`);
+    const known = r.al_in_sheet || [];
+    if (known.length) parts.push(`*${known.every((o) => o.zeker) ? 'Staat al in je sheet' : 'Staat (waarschijnlijk) al in je sheet'}, laat ik weg*\n${known.map((o) => `• ${o.lijn}`).join('\n')}`);
+    const end = [];
+    if (ready) end.push(ready === n ? 'Klopt dit? Antwoord *ja* en ik zet het in je sheet.' : `Antwoord *ja* om ${span(1, ready)} al in te geven.`);
+    if (ready < n) end.push(`Voor ${span(ready + 1, n)} typ je wat ontbreekt, of stuur je een screenshot van de details.`);
+    end.push(n ? 'Iets anders? Zeg het gewoon in je eigen woorden, of *stop* om te annuleren.' : 'Is het toch een andere transactie? Zeg het gewoon. Anders hoef je niets te doen.');
+    parts.push(end.join('\n'));
+    return parts.join('\n\n');
+  }
+  function proposal(member, r, p = null) {
+    if (p?.batch) return batchProposal(member, r);
     const lines = r.rijen.map((x, i) => {
       const what = x.type === 'Dividend'
         ? `${TYPE_NL[x.type]} · ${x.aandeel} · ${x.totaal_eur > 0 ? eur(x.totaal_eur) : '?'} · ${dmy(x.datum)}`
@@ -755,7 +915,7 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     const label = (x) => (UP(x.leesnaam) !== UP(x.aandeel) ? x.leesnaam : x.ticker || x.herkend);
     const notes = [...new Map(r.rijen.filter((x) => x.herkend && UP(label(x)) !== UP(x.aandeel))
       .map((x) => [x.aandeel, `${label(x)} op je screenshot is hetzelfde fonds als *${x.aandeel}* van de club, dus ik zet het als ${x.aandeel} in je sheet.`])).values()];
-    if (r.dubbel_weg) notes.push(`${r.dubbel_weg === 1 ? 'Eén transactie stond' : `${r.dubbel_weg} transacties stonden`} op beide screenshots; die tel ik maar één keer.`);
+    if (r.dubbel_weg) notes.push(`${r.dubbel_weg === 1 ? 'Eén transactie stond' : `${r.dubbel_weg} transacties stonden`} op meer dan één screenshot; die tel ik maar één keer.`);
     if (notes.length) t += `\n\n${notes.join('\n')}`;
     if (pr.length) t += `\n\nNog even checken:\n${ask.map((q) => `• ${q}`).join('\n')}\n\nAntwoord gewoon met wat ontbreekt.`;
     else if (ask.length) t += `\n\nNog even checken:\n${ask.map((q) => `• ${q}`).join('\n')}\n\nKlopt alles? Antwoord *ja*, of zeg wat er anders moet.`;
@@ -799,7 +959,7 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     tail.then(() => { if (queues.get(args.jid) === tail) queues.delete(args.jid); });
     return run;
   }
-  async function handleOne({ jid, name, text, imgs = [] }) {
+  async function handleOne({ jid, name, text, imgs = [], tooMany = 0 }) {
     const raw = (text || '').trim();
     const isAdmin = jid === adminJid();
     if (isAdmin && /^\/invoer\b/i.test(raw)) { await send(jid, report()); return true; }
@@ -835,8 +995,10 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
       if (NO.test(raw)) { await send(jid, 'Oké, ik laat ze staan.'); return true; }
     } else if (UNDO_RE.test(raw) && raw.length < 80 && !imgs.length) return undoAsk(jid);
 
-    // Antwoord op een dividend-seintje
-    if (pending?.stage === 'dividend') {
+    // Antwoord op een dividend-seintje. Screenshots gaan de gewone weg: vroeger viel zo'n foto hier door naar de gewone Claude.
+    const asked = pending?.stage === 'dividend' && imgs.length ? pending : null;
+    if (asked) { delete state.pending[jid]; saveState(); }
+    else if (pending?.stage === 'dividend') {
       if (/(geen seintjes|niet meer vragen|nooit meer|stop met (de )?seintjes)/i.test(raw)) {
         state.optout[pending.member] = true; state.divq[jid] = []; delete state.pending[jid]; saveState();
         await send(jid, 'Oké, ik stuur je geen dividend-seintjes meer.'); return true;
@@ -859,6 +1021,11 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
       }
       delete state.pending[jid]; state.divq[jid] = []; saveState();   // iets anders: gewoon gesprek, geen verdere vragen
       return false;
+    }
+
+    // Nieuwe screenshots terwijl er nog een voorstel of vraag openstaat: erbij nemen. Eén foto bij "welk fonds?" is het antwoord daarop.
+    if (imgs.length && (['dubbel', 'prijs', 'bezit', 'voorstel'].includes(pending?.stage) || (['keuze', 'isin'].includes(pending?.stage) && imgs.length > 1))) {
+      return addPhotos(jid, pending, raw, imgs, tooMany);
     }
 
     // Een controlevraag staat open
@@ -931,7 +1098,7 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     }
 
     // Een voorstel staat open: ja / stop / correctie
-    if (pending?.stage === 'voorstel' && /\?\s*$/.test(raw) && /(heb je|staat|zit|is).{0,30}\b(al|er al)\b|al in (mijn|je|de) sheet|dubbel/i.test(raw)
+    if (pending?.stage === 'voorstel' && !pending.batch && /\?\s*$/.test(raw) && /(heb je|staat|zit|is).{0,30}\b(al|er al)\b|al in (mijn|je|de) sheet|dubbel/i.test(raw)
         && pending.sheet && pending.r.rijen.every((x) => x.dup_ok)) {
       await send(jid, `Nog niet: ik vond ${pending.r.rijen.length > 1 ? 'deze rijen' : 'deze rij'} niet in je sheet, dus het wordt niet dubbel. Antwoord *ja* om ${pending.r.rijen.length > 1 ? 'ze' : 'ze'} toe te voegen, of *stop*.`);
       return true;
@@ -939,6 +1106,9 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     if (pending?.stage === 'voorstel') {
       if (NO.test(raw)) { delete state.pending[jid]; saveState(); await send(jid, 'Oké, niets ingegeven.'); await nextDividend(jid, pending.member); return true; }
       if (YES.test(raw)) {
+        const rest = pending.batch ? pending.r.rijen.filter((x) => rowProblems(x).length) : [];   // reeks: wat klaar is mag er al in
+        if (rest.length < pending.r.rijen.length) pending.r = { ...pending.r, rijen: pending.r.rijen.filter((x) => !rest.includes(x)) };
+        if (!pending.r.rijen.length) { delete state.pending[jid]; saveState(); await send(jid, 'Oké, dan doe ik niets.'); return true; }
         if (problems(pending.r).length) { await send(jid, `Er ontbreekt nog iets:\n${problems(pending.r).map((q) => `• ${q}`).join('\n')}`); return true; }
         const rows = pending.r.rijen.map((x) => ({ type: x.type, stock: x.aandeel, shares: x.type === 'Dividend' ? null : x.aantal, total_eur: x.totaal_eur, date: x.datum,
           ...(x.force ? { force: true } : {}), ...(x.nieuw && x.isin ? { isin: x.isin } : {}) }));
@@ -965,6 +1135,10 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
           const a = adminJid();
           if (a) getSock().sendMessage(a, { text: claudeTag + `⚠️ Invoer voor ${pending.member} mislukt: ${e.message}` }).catch(() => {});
         }
+        if (rest.length) {                                         // en de rest blijft openstaan
+          await step(jid, { member: pending.member, batch: true, tries: 0, r: { ...pending.r, rijen: rest, onduidelijk: [], al_in_sheet: [], te_veel: 0 }, ...(pending.via ? { via: pending.via } : {}) });
+          return true;
+        }
         await nextDividend(jid, pending.member);
         return true;
       }
@@ -975,11 +1149,18 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     if (!imgs.length && !(TX_WORDS.test(raw) && /\d/.test(raw))) return false;
     if (imgs.length) images.set(jid, { images: imgs, at: Date.now() }); else images.delete(jid);   // een nieuwe transactie: oude screenshot vergeten
     for (const [j, v] of images) if (Date.now() - v.at > IMAGE_TTL) images.delete(j);
-    if (!budgetOk(jid)) return false;
+    if (!budgetOk(jid)) {
+      if (!imgs.length) return false;
+      await send(jid, 'Genoeg gelezen voor vandaag. Stuur je screenshots morgen nog eens, of zet het zelf in je sheet.'); return true;
+    }
 
     await typing(jid);
     const r = await readSmart({ member, text: raw, imgs }, jid);
     saveState();
+    if (!r && imgs.length) {                                       // lezen mislukt: zeg dat, in plaats van erover te babbelen
+      await send(jid, `Het lukte niet om je ${imgs.length > 1 ? 'screenshots' : 'foto'} te lezen. Er staat nog niets in je sheet. Stuur ${imgs.length > 1 ? 'ze' : 'hem'} straks nog eens.`); return true;
+    }
+    if (r && tooMany) r.te_veel = tooMany;
     if (r && !r.is_transactie && imgs.length && (r.posities || []).length && (!raw || CHECK_RE.test(raw))) {
       if (member) return positionsCheck(jid, member, r.posities);
       state.pending[jid] = { stage: 'wie', at: Date.now(), saved: { pos: r.posities } };
@@ -989,23 +1170,59 @@ export function createInvoer({ anthropic, getSock, log, dataDir, hereDir, adminJ
     }
     if (!r || !r.is_transactie || !r.rijen?.length) return false;   // gewoon gesprek: Claude antwoordt zoals altijd
 
+    if (asked) {                                                   // dividenden op de screenshots: daar vraagt de herinnering niet meer naar
+      const got = new Set(r.rijen.filter((x) => x.type === 'Dividend').map((x) => UP(x.aandeel)));
+      for (const d of [asked, ...(state.divq[jid] || [])]) if (d.key && got.has(UP(d.stock))) state.nudged[d.key] = 'beantwoord';
+      state.divq[jid] = (state.divq[jid] || []).filter((d) => !got.has(UP(d.stock)));
+      saveState();
+    }
+
     if (!member) {
       state.pending[jid] = { stage: 'wie', at: Date.now(), saved: { r } };
       saveState();
       await send(jid, `Ik zie een transactie, maar ik ken je nummer nog niet. Wie ben je? Antwoord met je voornaam: ${MEMBERS.join(', ')}.`);
       return true;
     }
-    await step(jid, { member, r, tries: 0 });
+    await step(jid, { member, r, tries: 0 }, raw && r.antwoord ? `${r.antwoord}\n\n` : '');
+    return true;
+  }
+
+  async function addPhotos(jid, pending, raw, imgs, tooMany) {     // extra screenshots bij een open voorstel: alleen de nieuwe lezen, rijen samenvoegen
+    if (!budgetOk(jid)) { await send(jid, 'Genoeg gelezen voor vandaag. Morgen weer, of zet het zelf in je sheet.'); return true; }
+    await typing(jid);
+    const add = await readSmart({ member: pending.member, text: raw, imgs }, jid);
+    saveState();
+    if (!add) { await send(jid, `Het lukte niet om die foto te lezen. Stuur hem straks nog eens.\n\n${pending.vraag || ''}`.trim()); return true; }
+    if (!add.is_transactie || !add.rijen?.length) {
+      if (raw) return correct(jid, pending, raw);
+      await send(jid, `Op die foto zie ik geen transactie.\n\n${pending.vraag || ''}`.trim()); return true;
+    }
+    const old = images.get(jid)?.images || [];
+    images.set(jid, { images: [...old, ...imgs].slice(-MAX_PHOTOS), at: Date.now() });   // voor een correctie straks
+    pending.r = { ...pending.r, rijen: [...pending.r.rijen, ...add.rijen], onduidelijk: add.onduidelijk || [], dubbel_weg: 0, ...(tooMany ? { te_veel: tooMany } : {}) };
+    await step(jid, pending);
     return true;
   }
 
   async function correct(jid, pending, raw) {
     if (!budgetOk(jid)) { await send(jid, 'Genoeg gelezen voor vandaag. Morgen weer, of zet het zelf in je sheet.'); return true; }
     await typing(jid);
-    const r = await readSmart({ member: pending.member, imgs: images.get(jid)?.images || [], previous: clean(pending.r), correction: raw }, jid, (pending.tries || 0) >= 1);
+    const known = pending.r.al_in_sheet || [];
+    const hint = `LAATSTE BERICHT VAN DE BOT AAN HET LID (daarop antwoordt het lid):\n${pending.vraag || ''}`
+      + (known.length ? `\n\nWEGGELATEN OMDAT ZE AL IN DE SHEET STAAN (zegt het lid dat het toch een andere transactie is, neem ze dan op met toch_ingeven true):\n${JSON.stringify(known.map((o) => o.rij))}` : '');
+    const r = await readSmart({ member: pending.member, imgs: images.get(jid)?.images || [], previous: clean(pending.r), correction: raw, hint }, jid, (pending.tries || 0) >= 1);
     saveState();
+    const sig = (q) => (q.rijen || []).map((x) => [x.type, UP(x.aandeel), x.aantal ?? '', x.totaal_eur ?? '', x.datum || '', !!x.toch_ingeven].join('|')).sort().join('\n');
+    if (r?.antwoord && (!r.rijen?.length || sig(r) === sig(pending.r))) {   // een vraag of opmerking: antwoorden, de lijst blijft staan
+      pending.at = Date.now(); saveState();
+      await send(jid, `${r.antwoord}\n\n${pending.stage === 'voorstel' ? 'Mijn vorige lijst blijft openstaan: *ja* om in te geven, *stop* om te annuleren.' : pending.vraag || ''}`.trim());
+      return true;
+    }
     if (!r || !r.rijen?.length) { await send(jid, 'Dat begrijp ik niet goed. Zeg wat er anders moet, of *stop*.'); return true; }
-    await step(jid, { member: pending.member, r: carry(pending.r, r), tries: (pending.tries || 0) + 1, sheet: pending.sheet, ...(pending.via ? { via: pending.via } : {}) });
+    const back = r.rijen.filter((x) => x.toch_ingeven);
+    r.al_in_sheet = known.filter((o) => !back.some((x) => x.type === o.rij.type && UP(x.aandeel) === UP(o.rij.aandeel) && x.totaal_eur === o.rij.totaal_eur));
+    await step(jid, { member: pending.member, r: carry(pending.r, r), tries: (pending.tries || 0) + 1, sheet: pending.sheet, ...(pending.batch ? { batch: true } : {}), ...(pending.via ? { via: pending.via } : {}) },
+      r.antwoord ? `${r.antwoord}\n\n` : '');
     return true;
   }
 
