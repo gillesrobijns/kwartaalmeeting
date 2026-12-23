@@ -398,8 +398,13 @@ export function createKanalen({ invoer, getSock, log, adminJid, claudeTag = 'ðŸ¤
   }
   if (jobs) { setTimeout(poll, 90 * 1000); setInterval(poll, POLL_MS); }
 
-  // ---------- http: koers voor de prijscontrole van het formulier ----------
+  // ---------- http: de aandelenlijst en de koers voor de prijscontrole van het formulier ----------
   async function http(req, res) {
+    if (req.url.startsWith('/api/aandelen')) {
+      res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+      res.end(JSON.stringify(I.stockList()));
+      return true;
+    }
     if (!req.url.startsWith('/api/koers')) return false;
     const q = new URL(req.url, 'http://x').searchParams;
     const stock = I.stockList().find((n) => UP(n) === UP(q.get('aandeel')));
