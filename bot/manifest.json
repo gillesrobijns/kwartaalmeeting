@@ -1,17 +1,17 @@
 {
- "version": "20261223-1337",
+ "version": "20261223-1359",
  "files": [
   {
    "name": "bot.mjs",
-   "sha256": "714ab63d0ca8e4295cf8a28a3c0fc01389a9782c052aa234736678ed49330e0e"
+   "sha256": "38902282ebaf9c5ecf67e4ff0ad5654f984ddbb7fa252861d2c2fd0bb76b5059"
   },
   {
    "name": "clubdata.mjs",
-   "sha256": "00c0d4a8f2ee56faae341a7fe7ac70aad016d1f023fb9c81aa3fba577cf6b4ad"
+   "sha256": "ce77f4977e1b1f78105ad2d361609184b199863b94611e7fe4fe6e8401a016c0"
   },
   {
    "name": "updater.mjs",
-   "sha256": "2f635d1a695132a5d950b01b409e809ac75bb14e6b52d554964eaa68b2ccaad1"
+   "sha256": "20c73d086b30fa9b31e933894d2297b94ddb23fbbf856ef6a2f0cbb57ebc4e05"
   },
   {
    "name": "pricewatch.mjs",
@@ -39,11 +39,11 @@
   },
   {
    "name": "autopost.mjs",
-   "sha256": "0bf21eab37af525b768547f15d7c02a3922d3895e98e87f5589f07bae485b7fa"
+   "sha256": "1f28cc37de9fd7c36c0dade1db1a3c7a53537943522603f5bad881f468489826"
   },
   {
    "name": "pdf.mjs",
-   "sha256": "bbaacee31ad6923058d37beb9430e7861a182963c1ece92456b2ca47646f21a6"
+   "sha256": "775a79e620260a1db967081f60372dd788a29666eaf8cb71bf8c1dad002cb6e0"
   },
   {
    "name": "universe.json",
@@ -51,7 +51,7 @@
   },
   {
    "name": "invoer.mjs",
-   "sha256": "134babbdca37220e5d17975c5d157e035b8e35be19e7eac498f398a3a21b6b7e"
+   "sha256": "e9a33102cea12b4b6751c87f363681398b55dc73fe76f5bad7916c7a96dee701"
   },
   {
    "name": "invoer_config.json",
@@ -63,7 +63,7 @@
   },
   {
    "name": "kanalen.mjs",
-   "sha256": "13fb0e44910def0244adae235d966b889c6c9f7fcef7b53b422b63a00d89e65c"
+   "sha256": "eb8f9893254b95eb82f966fe1a600e8105a7d3d317fdeb5cbfe793385f7add71"
   },
   {
    "name": "pipeline.mjs",
